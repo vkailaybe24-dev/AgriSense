@@ -1,0 +1,97 @@
+{
+  "selected_model": "RandomForest",
+  "models": {
+    "RandomForest": {
+      "test_accuracy": 0.995455,
+      "macro_f1": 0.995452,
+      "cv_accuracy_mean": 0.994318,
+      "cv_accuracy_std": 0.004754
+    },
+    "XGBoost": {
+      "test_accuracy": 0.986364,
+      "macro_f1": 0.98621,
+      "cv_accuracy_mean": 0.992045,
+      "cv_accuracy_std": 0.003313
+    },
+    "LightGBM": {
+      "test_accuracy": 0.988636,
+      "macro_f1": 0.988569,
+      "cv_accuracy_mean": 0.992045,
+      "cv_accuracy_std": 0.004545
+    }
+  },
+  "dataset": {
+    "row_count": 2200,
+    "num_crops": 22,
+    "crops": [
+      "apple",
+      "banana",
+      "blackgram",
+      "chickpea",
+      "coconut",
+      "coffee",
+      "cotton",
+      "grapes",
+      "jute",
+      "kidneybeans",
+      "lentil",
+      "maize",
+      "mango",
+      "mothbeans",
+      "mungbean",
+      "muskmelon",
+      "orange",
+      "papaya",
+      "pigeonpeas",
+      "pomegranate",
+      "rice",
+      "watermelon"
+    ],
+    "feature_names": [
+      "N",
+      "P",
+      "K",
+      "temperature",
+      "humidity",
+      "ph",
+      "rainfall"
+    ],
+    "feature_ranges": {
+      "N": {
+        "min": 0.0,
+        "max": 140.0,
+        "mean": 50.5518
+      },
+      "P": {
+        "min": 5.0,
+        "max": 145.0,
+        "mean": 53.3627
+      },
+      "K": {
+        "min": 5.0,
+        "max": 205.0,
+        "mean": 48.1491
+      },
+      "temperature": {
+        "min": 8.8257,
+        "max": 43.6755,
+        "mean": 25.6162
+      },
+      "humidity": {
+        "min": 14.258,
+        "max": 99.9819,
+        "mean": 71.4818
+      },
+      "ph": {
+        "min": 3.5048,
+        "max": 9.9351,
+        "mean": 6.4695
+      },
+      "rainfall": {
+        "min": 20.2113,
+        "max": 298.5601,
+        "mean": 103.4637
+      }
+    }
+  }
+}

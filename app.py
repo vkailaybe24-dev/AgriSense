@@ -31,6 +31,7 @@ from src.fertilizer_engine import IDEAL_CROP_NPK, calculate_fertilizer_plan  # n
 from src.report_generator import generate_agronomy_dossier  # noqa: E402
 from src.weather_service import (  # noqa: E402
     PRESET_LOCATIONS,
+    _build_fallback_weather,
     fetch_live_weather,
     search_locations,
 )
@@ -317,14 +318,37 @@ def load_metrics() -> dict[str, Any]:
         return json.load(fh)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
+def _fetch_live_weather_cached(lat: float, lon: float) -> dict[str, Any]:
+    """Cache only successful live responses so transient errors never poison the cache."""
+    res = fetch_live_weather(lat, lon)
+    if res.get("source") != "live":
+        raise RuntimeError("Live weather unavailable")
+    return res
+
+
 def get_live_weather(lat: float, lon: float) -> dict[str, Any]:
-    return fetch_live_weather(lat, lon)
+    try:
+        return _fetch_live_weather_cached(round(float(lat), 4), round(float(lon), 4))
+    except RuntimeError:
+        return _build_fallback_weather()
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
+def _search_locations_cached(query: str) -> list[dict[str, Any]]:
+    results = search_locations(query)
+    if not results:
+        raise RuntimeError("Empty geocoding result")
+    return results
+
+
 def cached_search_locations(query: str) -> list[dict[str, Any]]:
-    return search_locations(query)
+    if not query.strip():
+        return []
+    try:
+        return _search_locations_cached(query.strip())
+    except RuntimeError:
+        return []
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
@@ -671,12 +695,18 @@ def build_sensitivity_chart(
     return style_plotly(fig, height=330)
 
 
-def build_forecast_chart(daily_forecast: list[dict[str, Any]], weekly_rain_sum: float) -> go.Figure:
+def build_forecast_chart(
+    daily_forecast: list[dict[str, Any]],
+    weekly_rain_sum: float,
+    source: str = "live",
+) -> go.Figure:
     """Dual-axis 7-day temperature (min/max) and daily rainfall forecast chart."""
     dates = [d["date"] for d in daily_forecast]
     t_max = [d["temp_max"] for d in daily_forecast]
     t_min = [d["temp_min"] for d in daily_forecast]
     rain = [d["rain_mm"] for d in daily_forecast]
+    rain_top = max(5.0, round(max(rain, default=0.0) * 1.25, 1))
+    suffix = " [Offline Fallback]" if source != "live" else ""
 
     fig = go.Figure()
     fig.add_trace(
@@ -710,19 +740,24 @@ def build_forecast_chart(daily_forecast: list[dict[str, Any]], weekly_rain_sum: 
         )
     )
     fig.update_layout(
-        title=f"7-Day Agro-Weather Forecast (Total Expected Rain: {weekly_rain_sum:.1f} mm)",
+        title=dict(
+            text=f"7-Day Agro-Weather Forecast (Total Expected Rain: {weekly_rain_sum:.1f} mm){suffix}",
+            y=0.96,
+            x=0,
+            xanchor="left",
+        ),
         yaxis=dict(title="Temperature (°C)"),
         yaxis2=dict(
             title="Rainfall (mm)",
             overlaying="y",
             side="right",
-            rangemode="tozero",
+            range=[0, rain_top],
             showgrid=False,
         ),
-        margin=dict(l=10, r=15, t=50, b=10),
+        margin=dict(l=10, r=15, t=78, b=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
     )
-    return style_plotly(fig, height=310)
+    return style_plotly(fig, height=325)
 
 
 # ---------------------------------------------------------------------------
@@ -812,7 +847,7 @@ with st.sidebar:
         width="stretch",
     )
 
-    if st.session_state["weather_result"] is None:
+    if st.session_state["weather_result"] is None or st.session_state["weather_result"].get("source") != "live":
         st.session_state["weather_result"] = get_live_weather(
             float(st.session_state["lat"]), float(st.session_state["lon"])
         )
@@ -823,9 +858,14 @@ with st.sidebar:
     active_lon = float(st.session_state["lon"])
     active_elev = float(st.session_state["elevation"])
 
+    provider_name = weather_state.get("provider", "Open-Meteo")
     badge_cls = "pill-optimal" if weather_state["source"] == "live" else "pill-surplus"
-    badge_txt = "Live Open-Meteo Telemetry" if weather_state["source"] == "live" else "Offline Fallback"
-    st.markdown(f'<span class="status-pill {badge_cls}">{badge_txt}</span>', unsafe_allow_html=True)
+    badge_txt = f"Live · {provider_name}" if weather_state["source"] == "live" else "Offline Fallback"
+    st.markdown(f'<span class="status-pill {badge_cls}">{html.escape(badge_txt)}</span>', unsafe_allow_html=True)
+    if weather_state["source"] != "live":
+        if st.button("🔄 Retry Live Weather", key="retry_live_weather", width="stretch"):
+            st.session_state["weather_result"] = get_live_weather(active_lat, active_lon)
+            st.rerun()
     st.caption(f"📌 **{active_loc}**  \n`{active_lat:.4f}, {active_lon:.4f}` · Elev `{active_elev:.0f} m`")
     w1, w2 = st.columns(2)
     w1.metric("Temp", f"{weather_state['temperature']:.1f} °C")
@@ -918,7 +958,11 @@ with st.expander("🗺️ Farm Location Map & 7-Day Agro-Weather Forecast", expa
         daily_fc = weather_state.get("daily_forecast") or []
         if daily_fc:
             st.plotly_chart(
-                build_forecast_chart(daily_fc, float(weather_state.get("weekly_rain_sum", 0.0))),
+                build_forecast_chart(
+                    daily_fc,
+                    float(weather_state.get("weekly_rain_sum", 0.0)),
+                    source=str(weather_state.get("source", "live")),
+                ),
                 width="stretch",
             )
         else:

@@ -20,7 +20,7 @@ from src.explainer import (
 )
 from src.fertilizer_engine import calculate_fertilizer_plan
 from src.report_generator import generate_agronomy_dossier
-from src.weather_service import fetch_live_weather
+from src.weather_service import fetch_live_weather, search_locations
 
 
 def main() -> None:
@@ -55,10 +55,18 @@ def main() -> None:
     assert dosages["DAP"] > 0 and dosages["Urea"] > 0 and dosages["MOP"] > 0
     assert "Lime" in ph_advice["amendment"]
 
-    print("\n3. Testing Live Open-Meteo Weather Service (Patiala)...")
+    print("\n3. Testing Live Open-Meteo Geocoding & 7-Day Weather Service (Patiala)...")
+    geo_matches = search_locations("Patiala")
+    print(f"   Geocoding matches for 'Patiala': {len(geo_matches)}")
+    if geo_matches:
+        assert {"display_name", "name", "admin1", "country", "lat", "lon", "elevation", "timezone"} <= set(geo_matches[0].keys())
     weather = fetch_live_weather(30.3398, 76.3869)
-    print(f"   Weather: {weather}")
-    assert set(weather.keys()) == {"temperature", "humidity", "precipitation", "source"}
+    print(f"   Weather: source={weather['source']}, temp={weather['temperature']}, wind={weather['wind_speed']}, 7d_rain={weather['weekly_rain_sum']}")
+    assert {
+        "temperature", "humidity", "precipitation", "wind_speed",
+        "daily_forecast", "weekly_rain_sum", "source",
+    } <= set(weather.keys())
+    assert len(weather["daily_forecast"]) == 7
 
     print("\n4. Testing Two-Stage YOLOv8 + MobileNetV2 Leaf Disease Detector...")
     supported_crops = get_supported_crops()
@@ -98,6 +106,9 @@ def main() -> None:
     dossier = generate_agronomy_dossier(
         {
             "location": "Patiala, Punjab",
+            "lat": 30.3398,
+            "lon": 76.3869,
+            "elevation": 251.0,
             "weather": weather,
             "soil_inputs": sample_input,
             "prediction": explain_result,
@@ -105,7 +116,8 @@ def main() -> None:
             "disease_scan": disease_result,
         }
     )
-    assert "# AgriSense AI" in dossier["markdown"] and "<html" in dossier["html"].lower()
+    assert "# AgriSense AI" in dossier["markdown"] and "30.3398" in dossier["markdown"]
+    assert "<html" in dossier["html"].lower() and "30.3398" in dossier["html"]
     print(
         f"   Rice ROI: {econ['roi_percent']}% | SHI: {econ['soil_health_index']['score']}/100 | "
         f"Cotton CF gain: {cf['probability_gain']:+.2f}%"

@@ -11,11 +11,26 @@ def _fmt_inr(value: float) -> str:
     return f"₹{value:,.2f}"
 
 
+def _format_location_header(context: dict[str, Any], weather: dict[str, Any]) -> str:
+    location = str(context.get("location", "Custom Field Coordinates"))
+    lat = context.get("lat")
+    lon = context.get("lon")
+    elevation = context.get("elevation", weather.get("elevation"))
+    coords_parts = []
+    if lat is not None and lon is not None:
+        coords_parts.append(f"{float(lat):.4f}, {float(lon):.4f}")
+    if elevation is not None:
+        coords_parts.append(f"Elev: {float(elevation):.0f} m")
+    if coords_parts:
+        return f"{location} ({' | '.join(coords_parts)})"
+    return location
+
+
 def generate_markdown_report(context: dict[str, Any]) -> str:
     """Render a structured Markdown field agronomy & ML diagnostic dossier."""
     generated_at = context.get("generated_at") or datetime.now().strftime("%Y-%m-%d %H:%M")
-    location = context.get("location", "Custom Field Coordinates")
     weather = context.get("weather") or {}
+    location_line = _format_location_header(context, weather)
     soil = context.get("soil_inputs") or {}
     prediction = context.get("prediction") or {}
     economics = context.get("economics") or {}
@@ -25,7 +40,15 @@ def generate_markdown_report(context: dict[str, Any]) -> str:
     temp = weather.get("temperature", soil.get("temperature", 0.0))
     humidity = weather.get("humidity", soil.get("humidity", 0.0))
     precip = weather.get("precipitation", 0.0)
+    wind = weather.get("wind_speed")
+    weekly_rain = weather.get("weekly_rain_sum")
     weather_source = str(weather.get("source", "manual")).upper()
+
+    extra_weather = ""
+    if wind is not None:
+        extra_weather += f" | Wind: {float(wind):.1f} km/h"
+    if weekly_rain is not None:
+        extra_weather += f" | 7-Day Forecast Rain: {float(weekly_rain):.1f} mm"
 
     shi = economics.get("soil_health_index", {})
     shi_score = shi.get("score", "N/A")
@@ -34,8 +57,8 @@ def generate_markdown_report(context: dict[str, Any]) -> str:
     lines = [
         "# AgriSense AI — Field Agronomy & ML Diagnostic Dossier",
         f"**Generated:** {generated_at}  ",
-        f"**Location:** {location}  ",
-        f"**Telemetry Source:** {weather_source} (Temp: {float(temp):.1f} °C | Humidity: {float(humidity):.0f}% | Precip: {float(precip):.1f} mm)",
+        f"**Location:** {location_line}  ",
+        f"**Telemetry Source:** {weather_source} (Temp: {float(temp):.1f} °C | Humidity: {float(humidity):.0f}% | Precip: {float(precip):.1f} mm{extra_weather})",
         "",
         "---",
         "## 1. Soil Profile & Composite Soil Health Index",
@@ -69,7 +92,8 @@ def generate_markdown_report(context: dict[str, Any]) -> str:
             ]
         )
 
-    lines.extend(["", "## 3. Fertilizer Prescription & 2026–27 MSP Economics"])
+    planned_crop = str(economics.get("crop") or prediction.get("predicted_crop") or "N/A").title()
+    lines.extend(["", f"## 3. Fertilizer Prescription & 2026–27 MSP Economics ({planned_crop})"])
     bags = economics.get("bags", {})
     if bags:
         lines.extend(
@@ -126,8 +150,8 @@ def generate_html_report(context: dict[str, Any]) -> str:
     """Render a self-contained styled HTML dossier suitable for browser viewing or PDF printing."""
     e = lambda v: html.escape(str(v))
     generated_at = context.get("generated_at") or datetime.now().strftime("%Y-%m-%d %H:%M")
-    location = context.get("location", "Custom Field Coordinates")
     weather = context.get("weather") or {}
+    location_line = _format_location_header(context, weather)
     soil = context.get("soil_inputs") or {}
     prediction = context.get("prediction") or {}
     economics = context.get("economics") or {}
@@ -137,7 +161,14 @@ def generate_html_report(context: dict[str, Any]) -> str:
     temp = float(weather.get("temperature", soil.get("temperature", 0.0)))
     humidity = float(weather.get("humidity", soil.get("humidity", 0.0)))
     precip = float(weather.get("precipitation", 0.0))
+    wind = weather.get("wind_speed")
+    weekly_rain = weather.get("weekly_rain_sum")
     weather_source = str(weather.get("source", "manual")).upper()
+    extra_html = ""
+    if wind is not None:
+        extra_html += f", Wind {float(wind):.1f} km/h"
+    if weekly_rain is not None:
+        extra_html += f", 7-Day Rain {float(weekly_rain):.1f} mm"
 
     shi = economics.get("soil_health_index", {})
     bags = economics.get("bags", {})
@@ -207,10 +238,10 @@ def generate_html_report(context: dict[str, Any]) -> str:
 <div class="container">
   <div class="hero">
     <h1>AgriSense AI — Field Agronomy &amp; ML Diagnostic Dossier</h1>
-    <div class="meta">Generated: {e(generated_at)} &nbsp;|&nbsp; Location: {e(location)} &nbsp;|&nbsp; Weather ({e(weather_source)}): {temp:.1f}°C, {humidity:.0f}% RH, {precip:.1f} mm</div>
+    <div class="meta">Generated: {e(generated_at)} &nbsp;|&nbsp; Location: {e(location_line)} &nbsp;|&nbsp; Weather ({e(weather_source)}): {temp:.1f}°C, {humidity:.0f}% RH, {precip:.1f} mm{e(extra_html)}</div>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="lbl">Top Crop</div><div class="val">{e(str(prediction.get('predicted_crop', 'N/A')).title())}</div></div>
+    <div class="kpi"><div class="lbl">Planned Crop</div><div class="val">{e(str(economics.get('crop') or prediction.get('predicted_crop') or 'N/A').title())}</div></div>
     <div class="kpi"><div class="lbl">Soil Health Index</div><div class="val">{e(shi.get('score', 'N/A'))} / 100 ({e(shi.get('grade', ''))})</div></div>
     <div class="kpi"><div class="lbl">Net Profit / ha</div><div class="val">{e(_fmt_inr(economics.get('net_profit_inr', 0)))}</div></div>
     <div class="kpi"><div class="lbl">Projected ROI</div><div class="val">{economics.get('roi_percent', 0):.1f}%</div></div>
@@ -220,7 +251,7 @@ def generate_html_report(context: dict[str, Any]) -> str:
   <div class="callout">{e(prediction.get('summary', ''))}</div>
   <table><thead><tr><th>Rank</th><th>Crop</th><th>Confidence</th></tr></thead><tbody>{crop_rows}</tbody></table>
   <table><thead><tr><th>Feature</th><th>Input Value</th><th>SHAP Impact</th></tr></thead><tbody>{shap_rows}</tbody></table>
-  <h2>2. Fertilizer Prescription &amp; 2026–27 MSP Economics</h2>
+  <h2>2. Fertilizer Prescription &amp; 2026–27 MSP Economics ({e(str(economics.get('crop') or prediction.get('predicted_crop') or 'N/A').title())})</h2>
   <table><thead><tr><th>Fertilizer</th><th>Dosage</th><th>Bag Count</th><th>Cost</th></tr></thead><tbody>{bag_rows}</tbody></table>
   <p><strong>pH Advice ({e(ph_advice.get('status', 'N/A'))}):</strong> {e(ph_advice.get('amendment', ''))} — {e(ph_advice.get('advice', ''))}</p>
   <p><strong>Revenue &amp; Cost Breakdown ({e(economics.get('price_basis', ''))}):</strong> Gross Revenue {e(_fmt_inr(economics.get('gross_revenue_inr', 0)))} − Total Cost {e(_fmt_inr(economics.get('total_cost_inr', 0)))} = <strong>Net Profit {e(_fmt_inr(economics.get('net_profit_inr', 0)))} / ha</strong></p>

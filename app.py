@@ -29,7 +29,11 @@ from src.economics_engine import (  # noqa: E402
 )
 from src.fertilizer_engine import IDEAL_CROP_NPK, calculate_fertilizer_plan  # noqa: E402
 from src.report_generator import generate_agronomy_dossier  # noqa: E402
-from src.weather_service import PRESET_LOCATIONS, fetch_live_weather  # noqa: E402
+from src.weather_service import (  # noqa: E402
+    PRESET_LOCATIONS,
+    fetch_live_weather,
+    search_locations,
+)
 
 METRICS_PATH = PROJECT_ROOT / "models" / "metrics.json"
 PIPELINE_PATH = PROJECT_ROOT / "models" / "crop_pipeline.joblib"
@@ -318,6 +322,11 @@ def get_live_weather(lat: float, lon: float) -> dict[str, Any]:
     return fetch_live_weather(lat, lon)
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_search_locations(query: str) -> list[dict[str, Any]]:
+    return search_locations(query)
+
+
 @st.cache_data(show_spinner=False, max_entries=32)
 def scan_leaf(image_bytes: bytes, crop_filter: str = "Auto-Detect") -> dict[str, Any]:
     engine = load_disease_engine()
@@ -407,6 +416,13 @@ def init_session_state(bounds: dict[str, tuple[float, float]]) -> None:
         "weather_result": None,
         "last_disease_scan": None,
         "active_preset": "Punjab Alluvial Loam",
+        "selected_location_name": "Patiala, Punjab",
+        "lat": 30.3398,
+        "lon": 76.3869,
+        "elevation": 251.0,
+        "location_search_results": [],
+        "location_search_ran": False,
+        "weather_applied_banner": "",
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -456,6 +472,49 @@ def _apply_soil_preset(preset_name: str) -> None:
         st.session_state[key] = float(val)
     st.session_state["active_preset"] = preset_name
     st.session_state["last_prediction"] = None
+
+
+def _apply_weather_to_soil(bounds_map: dict[str, tuple[float, float]]) -> None:
+    """Callback applying current weather temperature & humidity into the Soil Analyzer."""
+    weather = st.session_state.get("weather_result")
+    if not weather:
+        return
+    t = clamp(weather["temperature"], *bounds_map["temperature"])
+    h = clamp(weather["humidity"], *bounds_map["humidity"])
+    st.session_state["temp"] = t
+    st.session_state["humidity"] = h
+    st.session_state["last_prediction"] = None
+    loc_name = st.session_state.get("selected_location_name", "selected location")
+    st.session_state["weather_applied_banner"] = (
+        f"Applied {t:.1f}°C and {h:.0f}% RH from {loc_name} into Soil & Climate Telemetry."
+    )
+
+
+def _set_location_and_fetch(
+    loc_name: str,
+    lat_val: float,
+    lon_val: float,
+    elev_val: float,
+    bounds_map: dict[str, tuple[float, float]],
+) -> None:
+    """Callback to pin a location, fetch live 7-day weather, and sync soil telemetry."""
+    weather = get_live_weather(float(lat_val), float(lon_val))
+    resolved_elev = float(elev_val) if float(elev_val) > 0 else float(weather.get("elevation") or 0.0)
+    st.session_state["selected_location_name"] = loc_name
+    st.session_state["lat"] = float(lat_val)
+    st.session_state["lon"] = float(lon_val)
+    st.session_state["elevation"] = resolved_elev
+    st.session_state["weather_result"] = weather
+    _apply_weather_to_soil(bounds_map)
+
+
+def _sync_fertilizer_to_session(bounds_map: dict[str, tuple[float, float]]) -> None:
+    """Persist Fertilizer Planner edits back into shared session_state before rerun."""
+    st.session_state["selected_crop"] = str(st.session_state["fert_crop"])
+    st.session_state["soil_n"] = clamp(st.session_state["fert_n"], *bounds_map["N"])
+    st.session_state["soil_p"] = clamp(st.session_state["fert_p"], *bounds_map["P"])
+    st.session_state["soil_k"] = clamp(st.session_state["fert_k"], *bounds_map["K"])
+    st.session_state["soil_ph"] = clamp(st.session_state["fert_ph"], *bounds_map["ph"])
 
 
 def current_soil_inputs() -> dict[str, float]:
@@ -612,6 +671,60 @@ def build_sensitivity_chart(
     return style_plotly(fig, height=330)
 
 
+def build_forecast_chart(daily_forecast: list[dict[str, Any]], weekly_rain_sum: float) -> go.Figure:
+    """Dual-axis 7-day temperature (min/max) and daily rainfall forecast chart."""
+    dates = [d["date"] for d in daily_forecast]
+    t_max = [d["temp_max"] for d in daily_forecast]
+    t_min = [d["temp_min"] for d in daily_forecast]
+    rain = [d["rain_mm"] for d in daily_forecast]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Rainfall (mm)",
+            x=dates,
+            y=rain,
+            yaxis="y2",
+            marker_color="rgba(56, 189, 248, 0.55)",
+            hovertemplate="%{x}<br>Rain: %{y:.1f} mm<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            name="Max Temp (°C)",
+            x=dates,
+            y=t_max,
+            mode="lines+markers",
+            line=dict(color=AMBER, width=2.5),
+            hovertemplate="%{x}<br>Max: %{y:.1f} °C<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            name="Min Temp (°C)",
+            x=dates,
+            y=t_min,
+            mode="lines+markers",
+            line=dict(color=EMERALD_BRIGHT, width=2.2, dash="dot"),
+            hovertemplate="%{x}<br>Min: %{y:.1f} °C<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"7-Day Agro-Weather Forecast (Total Expected Rain: {weekly_rain_sum:.1f} mm)",
+        yaxis=dict(title="Temperature (°C)"),
+        yaxis2=dict(
+            title="Rainfall (mm)",
+            overlaying="y",
+            side="right",
+            rangemode="tozero",
+            showgrid=False,
+        ),
+        margin=dict(l=10, r=15, t=50, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+    )
+    return style_plotly(fig, height=310)
+
+
 # ---------------------------------------------------------------------------
 # Bootstrap
 # ---------------------------------------------------------------------------
@@ -630,40 +743,96 @@ selected_acc = model_table.get(selected_model, {}).get("test_accuracy")
 acc_pct = f"{selected_acc * 100:.2f}%" if selected_acc is not None else "N/A"
 
 # ---------------------------------------------------------------------------
-# Sidebar — Live Weather + Soil Presets + System Architecture
+# Sidebar — Global Location Search, Weather Telemetry & Soil Presets
 # ---------------------------------------------------------------------------
 with st.sidebar:
-    st.header("🛰️ Live Weather Auto-Fill")
-    location = st.selectbox(
-        "Agricultural Hub",
-        list(PRESET_LOCATIONS.keys()) + [CUSTOM_LOCATION],
-        key="weather_location",
+    st.header("🛰️ Farm Location & Weather")
+    loc_mode = st.radio(
+        "Location Selector",
+        ["Quick Preset Hubs", "Search City / PIN Code", "Manual GPS Coordinates"],
+        key="location_mode",
     )
-    if location == CUSTOM_LOCATION:
-        lat = st.number_input("Latitude", -90.0, 90.0, 30.3398, step=0.0001, format="%.4f", key="custom_lat")
-        lon = st.number_input("Longitude", -180.0, 180.0, 76.3869, step=0.0001, format="%.4f", key="custom_lon")
+
+    cand_name = st.session_state["selected_location_name"]
+    cand_lat = float(st.session_state["lat"])
+    cand_lon = float(st.session_state["lon"])
+    cand_elev = float(st.session_state["elevation"])
+
+    if loc_mode == "Search City / PIN Code":
+        query_val = st.text_input(
+            "City, District, or PIN Code",
+            value="Patiala",
+            key="location_query_input",
+            help="Search any global city/district or postal code (e.g. 'Patiala', 'Ludhiana', 'Nashik', '10001').",
+        )
+        if st.button("🔍 Search Location", width="stretch"):
+            with st.spinner("Searching Open-Meteo Geocoding…"):
+                st.session_state["location_search_results"] = cached_search_locations(query_val)
+                st.session_state["location_search_ran"] = True
+
+        results = st.session_state.get("location_search_results", [])
+        if results:
+            labels = [r["display_name"] for r in results]
+            chosen_label = st.selectbox("Matching Locations", labels, key="searched_location_select")
+            chosen = next((r for r in results if r["display_name"] == chosen_label), results[0])
+            cand_name = chosen["display_name"]
+            cand_lat = float(chosen["lat"])
+            cand_lon = float(chosen["lon"])
+            cand_elev = float(chosen["elevation"])
+        elif st.session_state.get("location_search_ran"):
+            st.warning("No matching locations found. Try a city or district name like 'Patiala' or 'Nashik'.")
+
+    elif loc_mode == "Quick Preset Hubs":
+        preset_loc = st.selectbox(
+            "Agricultural Hub",
+            list(PRESET_LOCATIONS.keys()),
+            key="preset_hub_select",
+        )
+        preset_info = PRESET_LOCATIONS[preset_loc]
+        cand_name = preset_loc
+        cand_lat = float(preset_info["lat"])
+        cand_lon = float(preset_info["lon"])
+        cand_elev = float(preset_info.get("elevation", 0.0))
+
     else:
-        lat = PRESET_LOCATIONS[location]["lat"]
-        lon = PRESET_LOCATIONS[location]["lon"]
-        st.caption(f"📍 {lat:.4f}, {lon:.4f}")
+        cand_lat = float(
+            st.number_input("Latitude", -90.0, 90.0, float(st.session_state["lat"]), step=0.0001, format="%.4f", key="manual_lat")
+        )
+        cand_lon = float(
+            st.number_input("Longitude", -180.0, 180.0, float(st.session_state["lon"]), step=0.0001, format="%.4f", key="manual_lon")
+        )
+        cand_name = f"Custom GPS ({cand_lat:.4f}, {cand_lon:.4f})"
+        cand_elev = 0.0
 
-    if st.button("Auto-Fill Live Weather", type="primary", width="stretch"):
-        with st.spinner("Contacting Open-Meteo…"):
-            weather = get_live_weather(float(lat), float(lon))
-        st.session_state["weather_result"] = {**weather, "location": location}
-        st.session_state["temp"] = clamp(weather["temperature"], *bounds["temperature"])
-        st.session_state["humidity"] = clamp(weather["humidity"], *bounds["humidity"])
-        st.session_state["last_prediction"] = None
+    st.button(
+        "📍 Set Location & Fetch Weather",
+        type="primary",
+        on_click=_set_location_and_fetch,
+        args=(cand_name, cand_lat, cand_lon, cand_elev, bounds),
+        width="stretch",
+    )
 
-    weather_state = st.session_state.get("weather_result")
-    if weather_state:
-        badge_cls = "pill-optimal" if weather_state["source"] == "live" else "pill-surplus"
-        badge_txt = "Live Open-Meteo Telemetry" if weather_state["source"] == "live" else "Offline Fallback"
-        st.markdown(f'<span class="status-pill {badge_cls}">{badge_txt}</span>', unsafe_allow_html=True)
-        w1, w2 = st.columns(2)
-        w1.metric("Temp", f"{weather_state['temperature']:.1f} °C")
-        w2.metric("Humidity", f"{weather_state['humidity']:.0f} %")
-        st.caption(f"Precipitation: {weather_state['precipitation']:.1f} mm")
+    if st.session_state["weather_result"] is None:
+        st.session_state["weather_result"] = get_live_weather(
+            float(st.session_state["lat"]), float(st.session_state["lon"])
+        )
+
+    weather_state = st.session_state["weather_result"]
+    active_loc = str(st.session_state["selected_location_name"])
+    active_lat = float(st.session_state["lat"])
+    active_lon = float(st.session_state["lon"])
+    active_elev = float(st.session_state["elevation"])
+
+    badge_cls = "pill-optimal" if weather_state["source"] == "live" else "pill-surplus"
+    badge_txt = "Live Open-Meteo Telemetry" if weather_state["source"] == "live" else "Offline Fallback"
+    st.markdown(f'<span class="status-pill {badge_cls}">{badge_txt}</span>', unsafe_allow_html=True)
+    st.caption(f"📌 **{active_loc}**  \n`{active_lat:.4f}, {active_lon:.4f}` · Elev `{active_elev:.0f} m`")
+    w1, w2 = st.columns(2)
+    w1.metric("Temp", f"{weather_state['temperature']:.1f} °C")
+    w2.metric("Humidity", f"{weather_state['humidity']:.0f} %")
+    w3, w4 = st.columns(2)
+    w3.metric("Wind", f"{weather_state.get('wind_speed', 0.0):.1f} km/h")
+    w4.metric("7-Day Rain", f"{weather_state.get('weekly_rain_sum', 0.0):.1f} mm")
 
     st.divider()
     st.header("⚡ One-Click Soil Presets")
@@ -708,8 +877,7 @@ top_crop_now = pred_result["predicted_crop"] if pred_result else st.session_stat
 # ---------------------------------------------------------------------------
 # Top Gradient Hero Banner
 # ---------------------------------------------------------------------------
-active_loc = weather_state["location"] if weather_state else location
-live_badge = "Live" if (weather_state and weather_state["source"] == "live") else "Field Input"
+live_badge = "Live" if weather_state["source"] == "live" else "Fallback"
 st.markdown(
     f"""
     <div class="hero-banner">
@@ -718,16 +886,53 @@ st.markdown(
             Explainable Crop Recommendation · Counterfactual Simulator · 2026–27 Indian MSP Economics · YOLOv8 &amp; Grad-CAM Leaf Diagnostics
         </div>
         <div class="telemetry-row">
-            <span class="tele-pill">📍 {html.escape(active_loc)}</span>
+            <span class="tele-pill">📍 {html.escape(active_loc)} ({active_lat:.2f}, {active_lon:.2f})</span>
             <span class="tele-pill">🌡️ {soil_inputs['temperature']:.1f} °C ({live_badge})</span>
-            <span class="tele-pill">💧 {soil_inputs['humidity']:.0f}% RH · 🌧️ {soil_inputs['rainfall']:.0f} mm</span>
+            <span class="tele-pill">💧 {soil_inputs['humidity']:.0f}% RH · 🌬️ {weather_state.get('wind_speed', 0.0):.1f} km/h</span>
+            <span class="tele-pill">🌧️ 7-Day Forecast: {weather_state.get('weekly_rain_sum', 0.0):.1f} mm</span>
             <span class="tele-pill">🤖 {html.escape(selected_model)}: {acc_pct} Test Acc</span>
-            <span class="tele-pill">🌾 Active Crop: {html.escape(top_crop_now.title())}</span>
+            <span class="tele-pill">🌾 Active Crop: {html.escape(str(st.session_state['selected_crop']).title())}</span>
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
+
+# ---------------------------------------------------------------------------
+# Interactive Location Map & 7-Day Agro-Forecast Panel
+# ---------------------------------------------------------------------------
+with st.expander("🗺️ Farm Location Map & 7-Day Agro-Weather Forecast", expanded=True):
+    map_col, fc_col = st.columns([1, 1.65], gap="large")
+    with map_col:
+        st.map(
+            pd.DataFrame([{"lat": active_lat, "lon": active_lon}]),
+            zoom=10,
+            color=EMERALD,
+            height=300,
+        )
+        st.caption(
+            f"Pinned Farm: **{active_loc}** · Lat `{active_lat:.4f}`, Lon `{active_lon:.4f}` · "
+            f"Elevation `{active_elev:.0f} m`"
+        )
+    with fc_col:
+        daily_fc = weather_state.get("daily_forecast") or []
+        if daily_fc:
+            st.plotly_chart(
+                build_forecast_chart(daily_fc, float(weather_state.get("weekly_rain_sum", 0.0))),
+                width="stretch",
+            )
+        else:
+            st.info("7-day forecast unavailable.")
+
+    act_col, msg_col = st.columns([1.1, 2.2])
+    act_col.button(
+        "✅ Apply Live Temp & Humidity to Soil Analyzer",
+        on_click=_apply_weather_to_soil,
+        args=(bounds,),
+        width="stretch",
+    )
+    if st.session_state.get("weather_applied_banner"):
+        msg_col.success(st.session_state["weather_applied_banner"], icon="✅")
 
 # ---------------------------------------------------------------------------
 # 5-View Workspace Navigation (Styled Glass Tabs)
@@ -912,11 +1117,50 @@ with tab_econ:
         st.session_state["fert_crop"] = crop_options[0]
 
     c_crop, c_n, c_p, c_k, c_ph = st.columns([1.4, 1, 1, 1, 1])
-    c_crop.selectbox("Target Crop", crop_options, key="fert_crop", format_func=str.title)
-    c_n.number_input("Current N (kg/ha)", *FERT_BOUNDS["fert_n"], step=1.0, format="%.1f", key="fert_n")
-    c_p.number_input("Current P (kg/ha)", *FERT_BOUNDS["fert_p"], step=1.0, format="%.1f", key="fert_p")
-    c_k.number_input("Current K (kg/ha)", *FERT_BOUNDS["fert_k"], step=1.0, format="%.1f", key="fert_k")
-    c_ph.number_input("Current Soil pH", *FERT_BOUNDS["fert_ph"], step=0.1, format="%.2f", key="fert_ph")
+    c_crop.selectbox(
+        "Target Crop",
+        crop_options,
+        key="fert_crop",
+        format_func=str.title,
+        on_change=_sync_fertilizer_to_session,
+        args=(bounds,),
+    )
+    c_n.number_input(
+        "Current N (kg/ha)",
+        *FERT_BOUNDS["fert_n"],
+        step=1.0,
+        format="%.1f",
+        key="fert_n",
+        on_change=_sync_fertilizer_to_session,
+        args=(bounds,),
+    )
+    c_p.number_input(
+        "Current P (kg/ha)",
+        *FERT_BOUNDS["fert_p"],
+        step=1.0,
+        format="%.1f",
+        key="fert_p",
+        on_change=_sync_fertilizer_to_session,
+        args=(bounds,),
+    )
+    c_k.number_input(
+        "Current K (kg/ha)",
+        *FERT_BOUNDS["fert_k"],
+        step=1.0,
+        format="%.1f",
+        key="fert_k",
+        on_change=_sync_fertilizer_to_session,
+        args=(bounds,),
+    )
+    c_ph.number_input(
+        "Current Soil pH",
+        *FERT_BOUNDS["fert_ph"],
+        step=0.1,
+        format="%.2f",
+        key="fert_ph",
+        on_change=_sync_fertilizer_to_session,
+        args=(bounds,),
+    )
     st.session_state["selected_crop"] = st.session_state["fert_crop"]
 
     econ = calculate_crop_economics(
@@ -1218,19 +1462,30 @@ with tab_bench:
 
     st.divider()
     st.markdown("### 📄 Downloadable Field Agronomy & ML Diagnostic Dossier")
+    report_crop = str(st.session_state["selected_crop"])
+    report_soil_inputs = {
+        **soil_inputs,
+        "N": float(st.session_state["fert_n"]),
+        "P": float(st.session_state["fert_p"]),
+        "K": float(st.session_state["fert_k"]),
+        "ph": float(st.session_state["fert_ph"]),
+    }
     econ_for_report = calculate_crop_economics(
-        top_crop_now,
-        soil_inputs["N"],
-        soil_inputs["P"],
-        soil_inputs["K"],
-        soil_inputs["ph"],
+        report_crop,
+        report_soil_inputs["N"],
+        report_soil_inputs["P"],
+        report_soil_inputs["K"],
+        report_soil_inputs["ph"],
     )
     dossier = generate_agronomy_dossier(
         {
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "location": active_loc,
-            "weather": weather_state or {"temperature": soil_inputs["temperature"], "humidity": soil_inputs["humidity"], "precipitation": 0.0, "source": "manual"},
-            "soil_inputs": soil_inputs,
+            "lat": active_lat,
+            "lon": active_lon,
+            "elevation": active_elev,
+            "weather": weather_state,
+            "soil_inputs": report_soil_inputs,
             "prediction": pred_result,
             "economics": econ_for_report,
             "disease_scan": st.session_state.get("last_disease_scan"),
@@ -1241,7 +1496,7 @@ with tab_bench:
     d1.download_button(
         "⬇️ Download Agronomy Report (.md)",
         data=dossier["markdown"],
-        file_name=f"agrisense_dossier_{top_crop_now.lower()}.md",
+        file_name=f"agrisense_dossier_{report_crop.lower()}.md",
         mime="text/markdown",
         type="primary",
         width="stretch",
@@ -1249,7 +1504,7 @@ with tab_bench:
     d2.download_button(
         "⬇️ Download Printable Report (.html)",
         data=dossier["html"],
-        file_name=f"agrisense_dossier_{top_crop_now.lower()}.html",
+        file_name=f"agrisense_dossier_{report_crop.lower()}.html",
         mime="text/html",
         width="stretch",
     )

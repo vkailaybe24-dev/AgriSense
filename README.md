@@ -1,5 +1,5 @@
 # 🌱 AgriSense AI — Precision Agriculture Suite
-[View Project Files on Google Drive]([https://google.com...](https://drive.google.com/drive/folders/1wYwaYPzX0KDlWfUsRx2LDmuvRTVH-kb7?usp=sharing))
+[View Project Files on Google Drive]([https://google.com...](https://drive.google.com/drive/folders/1wYwaYPzX0KDlWfUsRx2LDmuvRTVH-kb7?usp=sharing)
 AgriSense AI is a Streamlit app that combines:
 - explainable crop recommendation,
 - NPK fertilizer optimization,
